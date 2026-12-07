@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       core_ref:
-        description: "Xray-core ref (branch/tag/commit)"
+        description: "Xray-core ref (tag/branch/commit). Blank = latest XTLS tag"
         required: false
         default: ""
 
@@ -23,31 +23,98 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Resolve Xray-core Version
+        id: core
+        run: |
+          REPO="https://github.com/XTLS/Xray-core.git"
+          REF="${{ inputs.core_ref }}"
+          if [ -z "$REF" ]; then
+            REF="$(git ls-remote --tags --refs "$REPO" \
+              | awk -F/ '{print $3}' \
+              | grep -E '^v[0-9]' \
+              | sort -V \
+              | tail -1)"
+          fi
+          if [ -z "$REF" ]; then
+            REF="919d0ae8eb54b1f4728ce68bef629840b570bb6b"
+          fi
+          if echo "$REF" | grep -qE '^[0-9a-f]{40}$'; then
+            SHA="$REF"
+          else
+            SHA="$(git ls-remote "$REPO" "refs/tags/${REF}^{}" | head -1 | cut -f1)"
+            if [ -z "$SHA" ]; then
+              SHA="$(git ls-remote "$REPO" "$REF" | head -1 | cut -f1)"
+            fi
+          fi
+          if [ -z "$SHA" ]; then
+            echo "error: cannot resolve Xray-core ref $REF" >&2
+            exit 1
+          fi
+          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "CORE_REF=${REF}" >> "$GITHUB_ENV"
+          echo "CORE_SHA=${SHA}" >> "$GITHUB_ENV"
+          echo ">> Xray-core ${REF} (${SHA})"
+
+      - name: Restore APK Cache
+        id: apk_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            cached_apks
+            .build/version.env
+          key: onecore-apk-${{ hashFiles('app/**', 'gradle/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.github/workflows/release.yml') }}-${{ steps.core.outputs.sha }}-${{ hashFiles('patches/onering.patch', 'scripts/build-core.sh') }}
+
       - name: Set up JDK 21
+        if: steps.apk_cache.outputs.cache-hit != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Set up Go
+        if: steps.apk_cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@v5
         with:
           go-version: '1.27'
           check-latest: true
 
+      - name: Restore Core Cache
+        id: core_cache
+        if: steps.apk_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            app/src/main/jniLibs
+            .build/version.env
+          key: onecore-core-${{ steps.core.outputs.sha }}-${{ hashFiles('patches/onering.patch', 'scripts/build-core.sh') }}
+
       - name: Build Xray-core Binaries
+        if: steps.apk_cache.outputs.cache-hit != 'true' && steps.core_cache.outputs.cache-hit != 'true'
         env:
-          ONECORE_CORE_REF: ${{ inputs.core_ref }}
+          ONECORE_CORE_REF: ${{ steps.core.outputs.sha }}
         run: bash scripts/build-core.sh
 
+      - name: Save Core Cache
+        if: steps.apk_cache.outputs.cache-hit != 'true' && steps.core_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            app/src/main/jniLibs
+            .build/version.env
+          key: onecore-core-${{ steps.core.outputs.sha }}-${{ hashFiles('patches/onering.patch', 'scripts/build-core.sh') }}
+
       - name: Read Core Version
+        if: steps.apk_cache.outputs.cache-hit != 'true'
         run: |
           source .build/version.env
           echo "ONECORE_VERSION_NAME=$ONECORE_VERSION_NAME" >> "$GITHUB_ENV"
           echo "ONECORE_VERSION_CODE=$ONECORE_VERSION_CODE" >> "$GITHUB_ENV"
           echo "ONECORE_CORE_COMMIT=$ONECORE_CORE_COMMIT" >> "$GITHUB_ENV"
+          echo ">> OneCore ${ONECORE_VERSION_NAME} (core ${ONECORE_CORE_COMMIT})"
 
       - name: Build Plugin APK
+        if: steps.apk_cache.outputs.cache-hit != 'true'
         run: |
           if [ -n "${ANDROID_HOME:-}" ]; then
             echo "sdk.dir=${ANDROID_HOME}" > local.properties
@@ -61,27 +128,43 @@ jobs:
       - name: Prepare Artifacts
         id: prepare
         run: |
-          mkdir -p upload_apks
-          while IFS= read -r -d '' apk; do
-            base="$(basename "$apk")"
-            case "$base" in
-              *arm64-v8a*) abi="arm64-v8a" ;;
-              *armeabi-v7a*) abi="armeabi-v7a" ;;
-              *x86_64*) abi="x86_64" ;;
-              *x86*) abi="x86" ;;
-              *) abi="universal" ;;
-            esac
-            cp "$apk" "upload_apks/OneCore-${ONECORE_VERSION_NAME}-${abi}.apk"
-          done < <(find app/build/outputs/apk/release -name '*.apk' -print0)
-          ls -lh upload_apks/
-          SHA256=$(sha256sum upload_apks/OneCore-${ONECORE_VERSION_NAME}-arm64-v8a.apk 2>/dev/null | awk '{print $1}')
+          mkdir -p cached_apks
+          if [ "${{ steps.apk_cache.outputs.cache-hit }}" = "true" ]; then
+            echo ">> APK cache hit, skipping build"
+          else
+            while IFS= read -r -d '' apk; do
+              base="$(basename "$apk")"
+              case "$base" in
+                *arm64-v8a*) abi="arm64-v8a" ;;
+                *armeabi-v7a*) abi="armeabi-v7a" ;;
+                *x86_64*) abi="x86_64" ;;
+                *x86*) abi="x86" ;;
+                *) abi="universal" ;;
+              esac
+              cp "$apk" "cached_apks/OneCore-${ONECORE_VERSION_NAME}-${abi}.apk"
+            done < <(find app/build/outputs/apk/release -name '*.apk' -print0)
+          fi
+          source .build/version.env
+          echo "ONECORE_VERSION_NAME=$ONECORE_VERSION_NAME" >> "$GITHUB_ENV"
+          echo "ONECORE_CORE_COMMIT=$ONECORE_CORE_COMMIT" >> "$GITHUB_ENV"
+          ls -lh cached_apks/
+          SHA256=$(sha256sum cached_apks/OneCore-${ONECORE_VERSION_NAME}-arm64-v8a.apk 2>/dev/null | awk '{print $1}')
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Save APK Cache
+        if: steps.apk_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            cached_apks
+            .build/version.env
+          key: onecore-apk-${{ hashFiles('app/**', 'gradle/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.github/workflows/release.yml') }}-${{ steps.core.outputs.sha }}-${{ hashFiles('patches/onering.patch', 'scripts/build-core.sh') }}
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: OneCore-${{ env.ONECORE_VERSION_NAME }}
-          path: upload_apks/*.apk
+          path: cached_apks/*.apk
           retention-days: 14
 
       - name: Release latest
@@ -92,11 +175,11 @@ jobs:
           cat > notes.md <<NOTE
           ## OneCore Plugin
 
-          Xray-core plugin untuk MeowBox / Husi / SagerNet, dibangun dari fork
-          OneRing (dual-SNI `host.com:bug.com`).
+          Xray-core plugin untuk MeowBox / Husi / SagerNet, dibangun dari Xray-core
+          upstream + patch OneRing (dual-SNI `host.com:bug.com`).
 
           - **Versi**: \`${ONECORE_VERSION_NAME}\`
-          - **Commit core**: \`${ONECORE_CORE_COMMIT}\`
+          - **Core**: \`${ONECORE_CORE_COMMIT}\` (\`${CORE_REF}\`)
           - **Plugin ID**: \`xray-plugin\`
           - **Binary**: \`libxray.so\`
           - **SHA-256 arm64**: \`${SHA256}\`
@@ -106,9 +189,9 @@ jobs:
           NOTE
           if gh release view latest >/dev/null 2>&1; then
             gh release edit latest --title "OneCore Plugin (${ONECORE_VERSION_NAME})" --notes-file notes.md
-            gh release upload latest upload_apks/*.apk --clobber
+            gh release upload latest cached_apks/*.apk --clobber
           else
-            gh release create latest upload_apks/*.apk \
+            gh release create latest cached_apks/*.apk \
               --title "OneCore Plugin (${ONECORE_VERSION_NAME})" \
               --notes-file notes.md \
               --latest
