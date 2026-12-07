@@ -6,8 +6,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_DIR="$REPO_DIR/app/src/main/jniLibs"
 BUILD_DIR="$REPO_DIR/.build"
-CORE_REPO="${ONECORE_CORE_REPO:-https://github.com/loreweis/Xray-core.git}"
-CORE_REF="${ONECORE_CORE_REF:-main}"
+CORE_REPO="${ONECORE_CORE_REPO:-https://github.com/XTLS/Xray-core.git}"
+CORE_REF="${ONECORE_CORE_REF:-919d0ae8eb54b1f4728ce68bef629840b570bb6b}"
+PATCH_FILE="$REPO_DIR/patches/onering.patch"
 API_LEVEL="${ANDROID_MIN_API:-24}"
 
 NDK="${ANDROID_NDK_LATEST_HOME:-}"
@@ -42,9 +43,19 @@ if [ -n "${ONECORE_CORE_SRC:-}" ]; then
 else
     SRC="$BUILD_DIR/Xray-core"
     rm -rf "$SRC"
-    git clone --depth 1 --branch "$CORE_REF" "$CORE_REPO" "$SRC"
+    if ! git clone --depth 1 --branch "$CORE_REF" "$CORE_REPO" "$SRC" 2>/dev/null; then
+        git clone --filter=blob:none "$CORE_REPO" "$SRC"
+        git -C "$SRC" fetch --depth 1 origin "$CORE_REF"
+        git -C "$SRC" checkout --force FETCH_HEAD
+    fi
 fi
 pushd "$SRC" >/dev/null
+
+if [ -f "$PATCH_FILE" ] && ! grep -q "func parseOnering" transport/internet/websocket/dialer.go; then
+    echo ">> applying OneRing patch"
+    git apply --check "$PATCH_FILE"
+    git apply "$PATCH_FILE"
+fi
 
 export GOTOOLCHAIN=auto
 go mod download

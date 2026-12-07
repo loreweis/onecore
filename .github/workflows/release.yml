@@ -9,7 +9,7 @@ on:
       core_ref:
         description: "Xray-core ref (branch/tag/commit)"
         required: false
-        default: "main"
+        default: ""
 
 permissions:
   contents: write
@@ -37,7 +37,7 @@ jobs:
 
       - name: Build Xray-core Binaries
         env:
-          ONECORE_CORE_REF: ${{ inputs.core_ref || 'main' }}
+          ONECORE_CORE_REF: ${{ inputs.core_ref }}
         run: bash scripts/build-core.sh
 
       - name: Read Core Version
