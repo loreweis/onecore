@@ -21,9 +21,9 @@ android {
     signingConfigs {
         create("release") {
             storeFile = file("release.keystore")
-            storePassword = "onecoreplugin"
-            keyAlias = "onecore"
-            keyPassword = "onecoreplugin"
+            storePassword = System.getenv("KEYSTORE_PASS") ?: ""
+            keyAlias = System.getenv("ALIAS_NAME") ?: "onecore"
+            keyPassword = System.getenv("ALIAS_PASS") ?: System.getenv("KEYSTORE_PASS") ?: ""
         }
     }
 

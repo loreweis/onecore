@@ -113,8 +113,24 @@ jobs:
           echo "ONECORE_CORE_COMMIT=$ONECORE_CORE_COMMIT" >> "$GITHUB_ENV"
           echo ">> OneCore ${ONECORE_VERSION_NAME} (core ${ONECORE_CORE_COMMIT})"
 
+      - name: Decode Signing Keystore
+        if: steps.apk_cache.outputs.cache-hit != 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > app/release.keystore
+          else
+            echo "error: KEYSTORE_BASE64 secret is not set" >&2
+            exit 1
+          fi
+
       - name: Build Plugin APK
         if: steps.apk_cache.outputs.cache-hit != 'true'
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          ALIAS_NAME: ${{ secrets.ALIAS_NAME }}
+          ALIAS_PASS: ${{ secrets.ALIAS_PASS }}
         run: |
           if [ -n "${ANDROID_HOME:-}" ]; then
             echo "sdk.dir=${ANDROID_HOME}" > local.properties

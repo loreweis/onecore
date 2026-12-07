@@ -8,3 +8,6 @@ local.properties
 .build/
 app/src/main/jniLibs/
 *.apk
+app/release.keystore
+*.keystore
+keystore.properties
